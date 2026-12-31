@@ -29,4 +29,21 @@ export default defineConfig(
 		},
 	},
 	...obsidianmd.configs.recommended,
+	{
+		rules: {
+			// Custom lists replace the rule's defaults, so list every word whose casing must be kept
+			'obsidianmd/ui/sentence-case': [
+				'warn',
+				{
+					brands: ['alphaXiv', 'arXiv', 'BibTeX', 'Markdown', 'PDFs'],
+					acronyms: ['DOI', 'ID', 'PDF', 'URL', 'YAML'],
+					ignoreWords: ['Enter'],
+					// Placeholders with sample values, such as "e.g. Research/Notes"
+					ignoreRegex: ['^e\\.g\\. '],
+				},
+			],
+			// The declarative settings API needs Obsidian 1.13+, far above our minAppVersion
+			'obsidianmd/settings-tab/prefer-setting-definitions': 'off',
+		},
+	},
 );

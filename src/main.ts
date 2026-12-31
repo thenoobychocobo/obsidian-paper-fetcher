@@ -1,134 +1,136 @@
-import {
-	Editor,
-	MarkdownView,
-	MarkdownFileInfo,
-	Modal,
-	Notice,
-	Plugin,
-} from 'obsidian';
-import {
-	DEFAULT_SETTINGS,
-	MyPluginSettings,
-	SampleSettingTab,
-} from './settings';
+import { Notice, Plugin, TFile } from "obsidian";
 
-// Remember to rename these classes and interfaces!
+import { ArxivPaper, extractArxivId, fetchArxivPaper } from "./arxiv";
+import { CiteCommands } from "./citeCommands";
+import { ImportModal, ImportSuggestion } from "./importModal";
+import { createPaperNote } from "./noteCreator";
+import { ArxivPluginSettings, DEFAULT_SETTINGS, reconcileMappings } from "./settings";
+import { ArxivSettingTab } from "./settingsTab";
+import { errorMessage } from "./utils";
 
-/**
- * The plugin's entry point. Obsidian creates one instance of this class
- * when the plugin is enabled and calls {@link MyPlugin.onload}.
- */
-export default class MyPlugin extends Plugin {
-	/** The current settings, loaded in {@link MyPlugin.onload}. */
-	settings!: MyPluginSettings;
+/** Plugin entry point: Obsidian creates one instance and calls `onload` when it is enabled. */
+export default class ArxivImporterPlugin extends Plugin {
+	settings!: ArxivPluginSettings;
 
-	/**
-	 * Called when the plugin is enabled. Register commands, views and
-	 * event handlers here, so Obsidian can remove them when the plugin
-	 * is disabled.
-	 */
 	async onload() {
 		await this.loadSettings();
 
-		// This creates an icon in the left ribbon.
-		this.addRibbonIcon('dice', 'Sample', (_evt: MouseEvent) => {
-			// Called when the user clicks the icon.
-			new Notice('This is a notice!');
-		});
+		this.addSettingTab(new ArxivSettingTab(this.app, this));
 
-		// This adds a status bar item to the bottom of the app. Does not work on mobile apps.
-		const statusBarItemEl = this.addStatusBarItem();
-		statusBarItemEl.setText('Status bar text');
-
-		// This adds a simple command that can be triggered anywhere
 		this.addCommand({
-			id: 'open-modal-simple',
-			name: 'Open modal (simple)',
-			callback: () => {
-				new SampleModal(this.app).open();
-			},
+			id: "import-arxiv-paper",
+			name: "Import arXiv paper",
+			callback: () => this.openImportModal(),
 		});
-		// This adds an editor command that can perform some operation on the current editor instance
+
 		this.addCommand({
-			id: 'replace-selected',
-			name: 'Replace selected content',
-			editorCallback: (
-				editor: Editor,
-				_ctx: MarkdownView | MarkdownFileInfo,
-			) => {
-				editor.replaceSelection('Sample editor command');
-			},
+			id: "import-from-selection-or-clipboard",
+			name: "Import arXiv paper from selection or clipboard",
+			callback: () => void this.importFromSelectionOrClipboard(),
 		});
-		// This adds a complex command that can check whether the current state of the app allows execution of the command
+
+		const citeCommands = new CiteCommands(this);
 		this.addCommand({
-			id: 'open-modal-complex',
-			name: 'Open modal (complex)',
-			checkCallback: (checking: boolean) => {
-				// Conditions to check
-				const markdownView =
-					this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (markdownView) {
-					// If checking is true, we're simply "checking" if the command can be run.
-					// If checking is false, then we want to actually perform the operation.
-					if (!checking) {
-						new SampleModal(this.app).open();
-					}
-
-					// This command will only show up in Command Palette when the check function returns true
-					return true;
-				}
-				return false;
-			},
+			id: "cite-paper",
+			name: "Cite paper",
+			editorCallback: (editor, ctx) => citeCommands.citePaper(editor, ctx),
 		});
+	}
 
-		// This adds a settings tab so the user can configure various aspects of the plugin
-		this.addSettingTab(new SampleSettingTab(this.app, this));
-
-		// If the plugin hooks up any global DOM events (on parts of the app that doesn't belong to this plugin)
-		// Using this function will automatically remove the event listener when this plugin is disabled.
-		this.registerDomEvent(activeDocument, 'click', (_evt: MouseEvent) => {
-			new Notice('Click');
-		});
-
-		// When registering intervals, this function will automatically clear the interval when the plugin is disabled.
-		this.registerInterval(
-			window.setInterval(() => console.log('setInterval'), 5 * 60 * 1000),
-		);
+	private openImportModal(initialQuery = "") {
+		new ImportModal(
+			this.app,
+			(choice) => void this.handleImportChoice(choice),
+			initialQuery,
+		).open();
 	}
 
 	/**
-	 * Called when the plugin is disabled. Anything registered with the
-	 * `register*` helpers is cleaned up automatically.
+	 * Opens the import modal with the selected text filled in, or else an arXiv link or ID from
+	 * the clipboard. Other clipboard text is ignored, because the modal would send it to arXiv
+	 * as a search, and it could be anything (e.g. a password).
 	 */
-	onunload() {}
+	private async importFromSelectionOrClipboard() {
+		const selection = this.app.workspace.activeEditor?.editor?.getSelection().trim();
+		if (selection) {
+			const text = selection.replace(/\s+/g, " ").slice(0, 300);
+			this.openImportModal(extractArxivId(text) ?? text);
+			return;
+		}
+
+		let clipboard: string;
+		try {
+			clipboard = await navigator.clipboard.readText();
+		} catch (error) {
+			new Notice(`Could not read the clipboard: ${errorMessage(error)}`);
+			return;
+		}
+		const id = extractArxivId(clipboard);
+		if (!id) {
+			new Notice("Select some text, or copy an arXiv link or ID first.");
+			return;
+		}
+		this.openImportModal(id);
+	}
+
+	/** Imports the chosen paper and opens its note. A note that already exists is always opened. */
+	private async handleImportChoice(choice: ImportSuggestion) {
+		const result = await this.importPaper(choice);
+		if (result && (this.settings.openAfterImport || !result.isNew)) {
+			await this.app.workspace.getLeaf().openFile(result.file);
+		}
+	}
+
+	/**
+	 * Creates a note for the paper chosen in the import modal, fetching its metadata first if
+	 * the user pasted an ID/URL. The outcome is shown as a Notice.
+	 *
+	 * @returns The new or existing note, or `undefined` if the import failed.
+	 */
+	async importPaper(
+		choice: ImportSuggestion,
+	): Promise<{ paper: ArxivPaper; file: TFile; isNew: boolean } | undefined> {
+		try {
+			let paper: ArxivPaper;
+
+			if (choice.type === "direct") {
+				const loading = new Notice("Fetching paper metadata from arXiv...", 0);
+				try {
+					paper = await fetchArxivPaper(choice.id);
+				} finally {
+					loading.hide();
+				}
+			} else {
+				// Search results already have the full ArxivPaper metadata
+				paper = choice.paper;
+			}
+
+			const { file, isNew } = await createPaperNote(this.app, paper, this.settings);
+			new Notice(
+				isNew ? `Imported: ${paper.title}` : `Already in your vault: ${paper.title}`,
+			);
+			return { paper, file, isNew };
+		} catch (error) {
+			new Notice(`Import failed: ${errorMessage(error)}`);
+			return undefined;
+		}
+	}
 
 	/**
 	 * Loads the saved settings, filling in a default for every value that
 	 * has not been saved yet.
 	 */
 	async loadSettings() {
-		this.settings = Object.assign(
-			{},
-			DEFAULT_SETTINGS,
-			(await this.loadData()) as Partial<MyPluginSettings>,
-		);
+		const saved = (await this.loadData()) as Partial<ArxivPluginSettings> | null;
+		this.settings = {
+			...DEFAULT_SETTINGS,
+			...saved,
+			propertyMappings: reconcileMappings(saved?.propertyMappings),
+		};
 	}
 
 	/** Saves the current settings to the plugin's `data.json`. */
 	async saveSettings() {
 		await this.saveData(this.settings);
-	}
-}
-
-/** A modal that shows a short message, opened by the sample commands. */
-class SampleModal extends Modal {
-	onOpen() {
-		const { contentEl } = this;
-		contentEl.setText('Woah!');
-	}
-
-	onClose() {
-		const { contentEl } = this;
-		contentEl.empty();
 	}
 }

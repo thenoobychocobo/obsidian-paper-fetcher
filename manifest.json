@@ -1,11 +1,10 @@
 {
-	"id": "sample-plugin",
-	"name": "Sample Plugin",
+	"id": "paper-fetcher",
+	"name": "Paper Fetcher",
 	"version": "1.0.0",
-	"minAppVersion": "1.0.0",
-	"description": "Demonstrates some of the capabilities of the Obsidian API.",
-	"author": "Obsidian",
-	"authorUrl": "https://obsidian.md",
-	"fundingUrl": "https://obsidian.md/pricing",
+	"minAppVersion": "1.4.10",
+	"description": "Import arXiv papers as notes, with 50+ template variables, frontmatter property injection and citation links.",
+	"author": "Ryan Lee",
+	"authorUrl": "https://github.com/thenoobychocobo",
 	"isDesktopOnly": false
 }
